@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "@/lib/store";
 import { getClock } from "@/lib/clock";
 import { layoutDanmaku, visibleAt } from "@/lib/danmaku-engine";
 
 const FONT_FAMILY = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
 
-export function DanmakuCanvas() {
+export const DanmakuCanvas = memo(function DanmakuCanvas() {
   const danmaku = useApp((s) => s.danmaku);
   const display = useApp((s) => s.settings.display);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -31,7 +31,7 @@ export function DanmakuCanvas() {
   const paintHeight = Math.min(size.h, Math.ceil(size.h * display.area) + glyphHeight + 8);
 
   const placed = useMemo(() => {
-    if (typeof document === "undefined" || size.w === 0) return [];
+    if (!display.enabled || typeof document === "undefined" || size.w === 0) return [];
     const ctx = document.createElement("canvas").getContext("2d");
     if (!ctx) return [];
     ctx.font = font;
@@ -44,13 +44,13 @@ export function DanmakuCanvas() {
       displayDensity: display.displayDensity,
       measure: (t) => ctx.measureText(t).width + 4,
     });
-  }, [danmaku, size.w, size.h, font, lineHeight, display.area, display.crossSeconds, display.displayDensity, display.showViewer, display.fontSize]);
+  }, [danmaku, display.enabled, size.w, size.h, font, lineHeight, display.area, display.crossSeconds, display.displayDensity, display.showViewer, display.fontSize]);
 
   const maxWidth = useMemo(() => placed.reduce((m, p) => Math.max(m, p.width), 0), [placed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || size.w === 0 || size.h === 0) return;
+    if (!canvas || !placed.length || size.w === 0 || size.h === 0) return;
     // Keep mobile output sharp enough without multiplying full-screen GPU work.
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     canvas.width = Math.round(size.w * dpr);
@@ -59,7 +59,10 @@ export function DanmakuCanvas() {
     if (!ctx) return;
     let raf = 0;
     let lastTime = NaN;
-    let lastDrawAt = -Infinity;
+    let hasPainted = false;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = display.opacity;
+    ctx.imageSmoothingEnabled = false;
     // Smooth browser/WebView media-clock quantization without letting the
     // danmaku timeline drift away from the real video after a seek or pause.
     let clockSource: ReturnType<typeof getClock> = null;
@@ -146,27 +149,16 @@ export function DanmakuCanvas() {
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
       const clock = getClock();
-      if (!display.enabled || !clock) {
-        if(!Number.isNaN(lastTime)) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, size.w, paintHeight);
-          lastTime = NaN;
-        }
-        return;
-      }
-      const t = smoothVideoTime(clock, now) - (display.timeOffset ?? 0);
-      // Reuse video time for smooth movement. At rest no redraw is needed.
-      if (Math.abs(t - lastTime) < 0.005) return;
-      // Target approximately 60fps if the device can sustain it; rAF
-      // automatically slows when Android is under load.
-      if (now - lastDrawAt < 15) return;
-      lastDrawAt = now;
+      const t = clock ? smoothVideoTime(clock, now) - (display.timeOffset ?? 0) : NaN;
+      // Follow the display's refresh cadence and leave paused frames intact.
+      if (Object.is(t, lastTime)) return;
       lastTime = t;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, size.w, paintHeight);
-      ctx.globalAlpha = display.opacity;
-      ctx.imageSmoothingEnabled = false; // Avoid soft resampling of cached text glyphs
-      for (const { item, x } of visibleAt(placed, t, size.w, display.crossSeconds, maxWidth)) {
+      const visible = Number.isFinite(t)
+        ? visibleAt(placed, t, size.w, display.crossSeconds, maxWidth)
+        : [];
+      if (hasPainted) ctx.clearRect(0, 0, size.w, paintHeight);
+      hasPainted = visible.length > 0;
+      for (const { item, x } of visible) {
         const y = 4 + item.lane * lineHeight;
         const bitmap = glyph(item);
         if(bitmap) {
@@ -189,10 +181,11 @@ export function DanmakuCanvas() {
     raf = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(raf);
+      if (hasPainted) ctx.clearRect(0, 0, size.w, paintHeight);
       glyphCache.forEach(bitmap => {bitmap.width = 0; bitmap.height = 0;});
       glyphCache.clear();
     };
-  }, [placed, maxWidth, size.w, size.h, paintHeight, font, lineHeight, glyphHeight, display.enabled, display.opacity, display.crossSeconds, display.fontSize, display.timeOffset]);
+  }, [placed, maxWidth, size.w, size.h, paintHeight, font, lineHeight, glyphHeight, display.opacity, display.crossSeconds, display.fontSize, display.timeOffset]);
 
   return <canvas ref={canvasRef} className="pointer-events-none absolute left-0 top-0 w-full" style={{ height: paintHeight }} aria-hidden />;
-}
+});

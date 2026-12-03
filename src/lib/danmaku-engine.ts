@@ -46,7 +46,6 @@ export function layoutDanmaku(items: Danmaku[], opts: LayoutOptions): PlacedDanm
   const placed: PlacedDanmaku[] = [];
   for (const d of sorted) {
     if (densityBucket(d.id) >= keep) continue;
-    const width = measure(d.text);
     let chosen = -1;
     for (let lane = 0; lane < laneCount; lane++) {
       const last = laneLast[lane];
@@ -56,6 +55,7 @@ export function layoutDanmaku(items: Danmaku[], opts: LayoutOptions): PlacedDanm
       }
     }
     if (chosen === -1) continue;
+    const width = measure(d.text);
     laneLast[chosen] = { time: d.time, width };
     placed.push({ id: d.id, time: d.time, lane: chosen, width, text: d.text, color: d.color });
   }
